@@ -1,0 +1,335 @@
+<!doctype html>
+<html lang="bn">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>13L pay</title>
+  <style>
+    * { box-sizing: border-box; }
+    body { margin: 0; background: #0f1115; color: #f5f5f5; font-family: system-ui, sans-serif; }
+    main { max-width: 28rem; margin: 0 auto; padding: 16px 16px 120px; }
+    h1 { font-size: 1.4rem; margin: 0 0 8px; }
+    p.note { color: #a3a3a3; font-size: 13px; line-height: 1.45; }
+    label { display: block; font-size: 13px; margin-top: 12px; }
+    input, button { font: inherit; }
+    input[type="text"], input[type="password"], input[type="number"] {
+      width: 100%; height: 48px; margin-top: 6px; border: 0; border-radius: 12px; padding: 0 14px; background: #1c1f26; color: white;
+    }
+    .row { display: flex; gap: 8px; margin-top: 14px; }
+    button {
+      height: 48px; border: 0; border-radius: 12px; background: #ff6500; color: white; font-weight: 650; padding: 0 16px;
+    }
+    button.ghost { background: #262a33; }
+    .stage { margin-top: 16px; background: #fff; color: #111; border-radius: 18px; overflow: hidden; min-height: 280px; }
+    .port { position: relative; height: 360px; overflow: hidden; background: #f3f4f6; }
+    iframe { position: absolute; width: 390px; height: 760px; border: 0; background: white; }
+    .keys { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-top: 12px; }
+    .keys button { background: #1c1f26; font-size: 1.1rem; }
+    .utr { display: flex; gap: 8px; padding: 10px; background: #111; }
+    .utr input { margin: 0; }
+    .status { min-height: 1.2em; color: #d4d4d4; font-size: 13px; }
+    .hide { display: none; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>13L login + pay</h1>
+    <p class="note">শুধু লগইন আর ডিপোজিট। ক্যাপচা নিজে দিতে হবে। এই ফাইল অন্য সাইটে বসালে <b>/login</b> একই ডোমেইনে 13lwin প্রক্সি হতে হবে, নাহলে ব্রাউজার নম্বর লিখতে দেবে না। অ্যামাউন্ট <code>?amount=500</code> দিয়েও দিতে পারবেন।</p>
+    <form id="setup">
+      <label>Mobile<input id="mobile" inputmode="numeric" maxlength="10" autocomplete="off" /></label>
+      <label>Password<input id="password" type="password" autocomplete="off" /></label>
+      <label>Amount<input id="amount" inputmode="numeric" /></label>
+      <div class="row">
+        <button type="submit" style="flex:1">Start</button>
+        <button type="button" class="ghost" id="clear">Clear</button>
+      </div>
+    </form>
+    <section id="run" class="hide">
+      <p class="status" id="status">শুরু হচ্ছে…</p>
+      <div class="stage">
+        <div class="port" id="port">
+          <iframe id="frame" title="13L" sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox"></iframe>
+        </div>
+        <div class="utr hide" id="utrbar">
+          <input id="utr" inputmode="numeric" maxlength="12" placeholder="12 digit UTR" />
+          <button type="button" id="send">Send</button>
+        </div>
+      </div>
+      <div class="keys" id="keys"></div>
+    </section>
+  </main>
+  <script>
+    const KEY = "latch.pay.v1";
+    const frame = document.getElementById("frame");
+    const port = document.getElementById("port");
+    const statusEl = document.getElementById("status");
+    const utrBar = document.getElementById("utrbar");
+    const utrInput = document.getElementById("utr");
+    let vault = null;
+    let board = "mobile";
+    let startedPaste = false;
+    let loginTries = 0;
+    let lastLogin = 0;
+    let depositPaid = false;
+    let amountHoldAt = 0;
+    let payAttemptAt = 0;
+    let qrSeenAt = 0;
+    let quietAt = Date.now();
+    let restarting = false;
+    let lastNav = 0;
+
+    function flash(text) { statusEl.textContent = text; }
+    function loadVault() {
+      try { return JSON.parse(localStorage.getItem(KEY) || "null"); } catch { return null; }
+    }
+    function saveVault(next) { localStorage.setItem(KEY, JSON.stringify(next)); }
+
+    const params = new URLSearchParams(location.search);
+    const saved = loadVault() || { mobile: "8170898432", password: "arbaj8170", amount: "" };
+    document.getElementById("mobile").value = saved.mobile || "";
+    document.getElementById("password").value = saved.password || "";
+    document.getElementById("amount").value = params.get("amount") || saved.amount || orderTotal() || "";
+
+    document.getElementById("setup").onsubmit = (event) => {
+      event.preventDefault();
+      const mobile = document.getElementById("mobile").value.replace(/\D/g, "").slice(-10);
+      const password = document.getElementById("password").value;
+      const amount = document.getElementById("amount").value.replace(/\D/g, "");
+      if (mobile.length !== 10 || password.length < 4 || !amount) return flash("১০ সংখ্যার নম্বর, পাস আর টাকা দিন।");
+      vault = { mobile, password, amount };
+      saveVault(vault);
+      document.getElementById("setup").classList.add("hide");
+      document.getElementById("run").classList.remove("hide");
+      boot();
+    };
+    document.getElementById("clear").onclick = () => { localStorage.removeItem(KEY); location.reload(); };
+
+    function orderTotal() {
+      try {
+        const raw = localStorage.getItem("bazaar.store.v1") || localStorage.getItem("tadka.store.v1");
+        const total = raw ? Number(JSON.parse(raw).state.orders[0].total) : 0;
+        return total > 0 ? String(Math.round(total)) : "";
+      } catch { return ""; }
+    }
+
+    function boot() {
+      startedPaste = false;
+      loginTries = 0;
+      depositPaid = false;
+      amountHoldAt = 0;
+      payAttemptAt = 0;
+      qrSeenAt = 0;
+      quietAt = Date.now();
+      frame.src = "/login";
+    }
+
+    function docOf() { try { return frame.contentDocument; } catch { return null; } }
+    function winOf() { try { return frame.contentWindow; } catch { return null; } }
+    function pastLogin(win) {
+      try { if ((win.localStorage.getItem("ar_token") || "").trim()) return true; } catch {}
+      const path = win.location.pathname;
+      return path === "/" || path.startsWith("/main") || path.startsWith("/home") || path.startsWith("/wallet");
+    }
+    function write(el, value) {
+      el.removeAttribute("readonly");
+      const desc = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value");
+      if (desc && desc.set) desc.set.call(el, value); else el.value = value;
+      el.dispatchEvent(new InputEvent("input", { bubbles: true, data: value, inputType: "insertText" }));
+      el.dispatchEvent(new Event("change", { bubbles: true }));
+      const vue = el.__vueParentComponent;
+      try { vue && vue.emit && vue.emit("update:modelValue", value); } catch {}
+      const handler = vue && vue.vnode && vue.vnode.props && vue.vnode.props["onUpdate:modelValue"];
+      if (typeof handler === "function") handler(value);
+    }
+    function fields(doc) {
+      const inputs = Array.from(doc.querySelectorAll("input"));
+      const pass = inputs.find((el) => /password/i.test((el.placeholder || "") + el.type) || el.classList.contains("fake-password"));
+      const phone = inputs.find((el) => el !== pass && /number|tel|phone|mobile/i.test((el.placeholder || "") + el.type));
+      return { phone, pass };
+    }
+    function paste() {
+      const doc = docOf();
+      if (!doc || !vault) return;
+      const { phone, pass } = fields(doc);
+      if (phone) write(phone, vault.mobile);
+      if (pass) write(pass, vault.password);
+      if (phone || pass) flash("নম্বর আর পাস বসেছে। ক্যাপচা এলে শুধু সেটা দিন।");
+    }
+    function clickLogin(doc) {
+      if (doc.querySelector(".captcha")) return;
+      const token = doc.querySelector("input[name='cf-turnstile-response']");
+      if (doc.querySelector(".verify-wrapper, #turnstile-widget") && !(token && token.value)) return;
+      const { phone, pass } = fields(doc);
+      if (!phone || !pass || phone.value.length < 8 || !pass.value) return;
+      const button = doc.querySelector(".handle button.btn");
+      if (!button || button.disabled) return;
+      const now = Date.now();
+      if (now - lastLogin < 4000) return;
+      if (loginTries >= 4) { loginTries = 0; paste(); return; }
+      lastLogin = now;
+      loginTries += 1;
+      button.click();
+      flash("Login চাপা হয়েছে।");
+    }
+    function puzzle(doc) {
+      return Array.from(doc.querySelectorAll(".captcha, .turnstile-box, .turnstile-inline")).find((el) => {
+        const r = el.getBoundingClientRect();
+        return r.width > 140 && r.height > 80 && r.width < 560;
+      }) || null;
+    }
+    function findQr(doc) {
+      const known = doc.querySelector("img.qrc, canvas.qrc, #canvasDom, .qrc img, .qrimg img, img[src*='qr' i]");
+      if (known) {
+        const r = known.getBoundingClientRect();
+        if (r.width >= 70 && r.height >= 70) return known;
+      }
+      return Array.from(doc.querySelectorAll("img, canvas")).find((el) => {
+        const r = el.getBoundingClientRect();
+        return r.width >= 120 && r.height >= 120 && Math.abs(r.width - r.height) < 48;
+      }) || null;
+    }
+    function findAmount(doc) {
+      return doc.querySelector(".amount-input input, .Recharge__content-paymoney__money-input input, .input-wrapper input");
+    }
+    function findPay(doc) {
+      return doc.querySelector(".pay-btn .red-btn, .pay-btn .btn_main_style")
+        || Array.from(doc.querySelectorAll("div, button")).find((el) => (el.textContent || "").trim() === "Pay now");
+    }
+    function place(el, scaleCap) {
+      const r = el.getBoundingClientRect();
+      const max = Math.min(port.clientWidth || 280, 320);
+      const s = Math.max(1, Math.min(scaleCap, max / r.width));
+      frame.style.visibility = "visible";
+      frame.style.transform = "scale(" + s + ") translate(" + (-r.left) + "px," + (-r.top) + "px)";
+      frame.style.transformOrigin = "0 0";
+    }
+    function expired(doc) {
+      return /link has expired|initiate a new payment|payment expired/i.test(doc.body ? doc.body.innerText : "");
+    }
+    function restart() {
+      if (restarting) return;
+      restarting = true;
+      utrBar.classList.add("hide");
+      flash("আবার লগইন করে নতুন পেমেন্ট হচ্ছে।");
+      boot();
+      setTimeout(() => { restarting = false; }, 4000);
+    }
+    function payFill(doc) {
+      if (depositPaid || findQr(doc)) { depositPaid = true; return; }
+      const amount = Number(vault.amount);
+      const input = findAmount(doc);
+      const shown = ((input && input.value) || "").replace(/\D/g, "");
+      if (shown !== String(amount)) {
+        amountHoldAt = 0;
+        if (input) write(input, String(amount));
+        return;
+      }
+      if (!amountHoldAt) amountHoldAt = Date.now();
+      if (Date.now() - amountHoldAt < 1000) return;
+      const button = findPay(doc);
+      if (!button || button.classList.contains("disabled")) return;
+      depositPaid = true;
+      payAttemptAt = Date.now();
+      button.click();
+      flash("₹" + amount + " বসেছে। Pay চাপা হয়েছে।");
+    }
+    function watch() {
+      const doc = docOf();
+      const win = winOf();
+      if (!vault) return;
+      if (!doc || !win) {
+        if (payAttemptAt && Date.now() - payAttemptAt > 12000) restart();
+        return;
+      }
+      if (expired(doc)) { restart(); return; }
+      const slide = puzzle(doc);
+      const qr = findQr(doc);
+      if (qr || slide) quietAt = Date.now();
+      else if (Date.now() - quietAt > 14000) { restart(); return; }
+      if (qr) {
+        if (!qrSeenAt) qrSeenAt = Date.now();
+        if (Date.now() - qrSeenAt >= 2000) {
+          place(qr, 2.2);
+          utrBar.classList.remove("hide");
+          document.getElementById("keys").classList.add("hide");
+        }
+      } else if (slide) {
+        place(slide, 1.35);
+        frame.style.pointerEvents = "auto";
+      } else {
+        qrSeenAt = 0;
+        frame.style.visibility = "hidden";
+        frame.style.pointerEvents = "none";
+        utrBar.classList.add("hide");
+      }
+      if (!pastLogin(win)) {
+        if (!startedPaste && doc.querySelector("input")) { startedPaste = true; paste(); }
+        clickLogin(doc);
+      } else if (!win.location.pathname.startsWith("/wallet/recharge") && Date.now() - lastNav > 1500) {
+        lastNav = Date.now();
+        win.location.assign("/wallet/recharge");
+      }
+      if (win.location.pathname.startsWith("/wallet/recharge")) payFill(doc);
+      else if (!qr && payAttemptAt && Date.now() - payAttemptAt > 12000) restart();
+    }
+    setInterval(watch, 400);
+
+    function findUtr(doc) {
+      return Array.from(doc.querySelectorAll("input, textarea")).find((el) => /utr|upi ref|ref no|transaction/i.test((el.placeholder || "") + el.name + el.id))
+        || doc.querySelector("input[maxlength='12']");
+    }
+    function findSend(doc) {
+      return Array.from(doc.querySelectorAll("button, a")).find((el) => {
+        const text = (el.textContent || "").trim();
+        return text.length < 40 && /submit|send|confirm|verify/i.test(text) && !/guide|paytm|phonepe/i.test(text);
+      });
+    }
+    utrInput.oninput = () => {
+      utrInput.value = utrInput.value.replace(/\D/g, "").slice(0, 12);
+      const doc = docOf();
+      const input = doc && findUtr(doc);
+      if (input) write(input, utrInput.value);
+    };
+    document.getElementById("send").onclick = () => {
+      const digits = utrInput.value.replace(/\D/g, "");
+      if (digits.length < 12) return flash("১২ সংখ্যার UTR দিন।");
+      const doc = docOf();
+      const input = doc && findUtr(doc);
+      if (!input) return flash("UTR বক্স এখনও আসেনি।");
+      write(input, digits);
+      const button = findSend(doc);
+      if (!button) return flash("Send এখনও আসেনি।");
+      button.click();
+      flash("Send চাপা হয়েছে।");
+    };
+
+    const keys = document.getElementById("keys");
+    ["1","2","3","4","5","6","7","8","9","Paste","0","⌫"].forEach((key) => {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.textContent = key;
+      button.onclick = () => {
+        if (!vault) return;
+        if (key === "Paste") {
+          paste();
+          board = board === "mobile" ? "password" : "mobile";
+          return;
+        }
+        const doc = docOf();
+        if (!doc) return;
+        const { phone, pass } = fields(doc);
+        const el = board === "password" ? pass : phone;
+        if (!el) return;
+        const current = key === "⌫" ? el.value.slice(0, -1) : (el.value + key).slice(0, board === "mobile" ? 10 : 32);
+        write(el, current);
+      };
+      keys.appendChild(button);
+    });
+    window.addEventListener("message", (event) => {
+      const data = event.data || {};
+      if (data.source === "latch-focus") board = data.field === "password" ? "password" : "mobile";
+      if (data.source === "latch-expired") restart();
+    });
+  </script>
+</body>
+</html>
